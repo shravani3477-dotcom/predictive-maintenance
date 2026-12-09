@@ -1,0 +1,35 @@
+services:
+  maintenance:
+    build: .
+    image: predictive-maintenance:latest
+    ports:
+      - "8000:8000"
+    environment:
+      SIM_MACHINES: "6"
+      TICK_SECONDS: "1.0"            # 1 second = 1 simulated hour
+      ALERT_THRESHOLD: "0.7"
+      ALERT_WEBHOOK_URL: "http://webhook:9000/alert"
+      # Optional email alerts - fill in and uncomment:
+      # SMTP_HOST: "smtp.gmail.com"
+      # SMTP_PORT: "587"
+      # SMTP_USER: "you@gmail.com"
+      # SMTP_PASSWORD: "app-password"
+      # ALERT_EMAIL_FROM: "you@gmail.com"
+      # ALERT_EMAIL_TO: "maintenance-team@example.com"
+    volumes:
+      - alert-logs:/srv/logs
+    depends_on:
+      - webhook
+    restart: unless-stopped
+
+  # Stand-in for Slack/Teams/PagerDuty: prints every alert it receives.
+  webhook:
+    build: .
+    image: predictive-maintenance:latest
+    command: ["python", "-m", "app.webhook_receiver"]
+    expose:
+      - "9000"
+    restart: unless-stopped
+
+volumes:
+  alert-logs:
