@@ -1,0 +1,78 @@
+"""Unit tests. Run:  python -m unittest discover -s tests -v"""
+import dataclasses
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from app.alerts import AlertManager
+from app.config import settings
+from app.features import FEATURE_NAMES, FeatureWindow
+from app.simulator import SENSORS, MachineSimulator
+from app.train_model import build_model, generate_history
+
+
+class SimulatorTests(unittest.TestCase):
+    def test_has_at_least_five_sensors(self):
+        self.assertGreaterEqual(len(SENSORS), 5)
+
+    def test_machine_fails_and_resets(self):
+        sim = MachineSimulator("T1", seed=1)
+        readings = [sim.step() for _ in range(600)]
+        self.assertTrue(any(r["failed"] for r in readings))
+
+    def test_missing_values_are_produced(self):
+        sim = MachineSimulator("T2", seed=2, missing_rate=0.2)
+        readings = [sim.step() for _ in range(200)]
+        self.assertTrue(any(r[s] is None for r in readings for s in SENSORS))
+
+
+class FeatureTests(unittest.TestCase):
+    def test_feature_vector_length(self):
+        vector = FeatureWindow().push(MachineSimulator("T3", seed=3).step())
+        self.assertEqual(len(vector), len(FEATURE_NAMES))
+
+    def test_missing_value_is_forward_filled(self):
+        window = FeatureWindow()
+        window.push({s: 10.0 for s in SENSORS})
+        vector = window.push({**{s: 10.0 for s in SENSORS}, "temperature": None})
+        self.assertEqual(vector[0], 10.0)   # temperature_value kept from previous reading
+
+
+class AlertTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp()) / "alerts.jsonl"
+        self.cfg = dataclasses.replace(settings, alert_threshold=0.7, webhook_url="",
+                                       smtp_host="", alert_log_path=tmp)
+        self.manager = AlertManager(self.cfg)
+
+    def test_fires_only_above_threshold(self):
+        self.assertIsNone(self.manager.evaluate("M1", 0.69, {}))
+        self.assertIsNotNone(self.manager.evaluate("M1", 0.71, {}))
+
+    def test_no_repeat_until_cleared(self):
+        self.assertIsNotNone(self.manager.evaluate("M1", 0.8, {}, hour=100))
+        self.assertIsNone(self.manager.evaluate("M1", 0.9, {}, hour=101))   # still active
+        self.manager.evaluate("M1", 0.1, {}, hour=120)                      # drops -> re-armed
+        self.assertIsNotNone(self.manager.evaluate("M1", 0.8, {}, hour=130))
+
+    def test_cooldown_blocks_flapping(self):
+        self.assertIsNotNone(self.manager.evaluate("M1", 0.8, {}, hour=100))
+        self.manager.evaluate("M1", 0.1, {}, hour=101)                      # re-armed
+        self.assertIsNone(self.manager.evaluate("M1", 0.8, {}, hour=103))   # inside cooldown
+
+
+class ModelTests(unittest.TestCase):
+    def test_model_beats_chance_on_unseen_machines(self):
+        from sklearn.metrics import roc_auc_score
+        X, y, _ = generate_history(n_machines=12, hours=800, seed=500)
+        Xt, yt, _ = generate_history(n_machines=4, hours=800, seed=900)
+        model = build_model().fit(X, y)
+        auc = roc_auc_score(yt, model.predict_proba(Xt)[:, 1])
+        self.assertGreater(auc, 0.85)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
