@@ -1,0 +1,48 @@
+{
+  "horizon_hours": 24,
+  "threshold": 0.7,
+  "train_rows": 45000,
+  "test_rows": 15000,
+  "failure_rate": 0.1373,
+  "sensors": [
+    "temperature",
+    "vibration",
+    "pressure",
+    "rpm",
+    "current"
+  ],
+  "at_threshold": {
+    "roc_auc": 0.9935,
+    "precision": 0.9273,
+    "recall": 0.8437,
+    "f1": 0.8836,
+    "confusion_matrix": {
+      "tn": 12694,
+      "fp": 143,
+      "fn": 338,
+      "tp": 1825
+    }
+  },
+  "at_0.5": {
+    "roc_auc": 0.9935,
+    "precision": 0.8587,
+    "recall": 0.9103,
+    "f1": 0.8838,
+    "confusion_matrix": {
+      "tn": 12513,
+      "fp": 324,
+      "fn": 194,
+      "tp": 1969
+    }
+  },
+  "top_features": {
+    "pressure_mean": 0.2103,
+    "temperature_value": 0.1259,
+    "temperature_mean": 0.1101,
+    "rpm_mean": 0.1086,
+    "vibration_value": 0.1026,
+    "vibration_mean": 0.1002,
+    "current_mean": 0.0707,
+    "pressure_value": 0.0651
+  }
+}
