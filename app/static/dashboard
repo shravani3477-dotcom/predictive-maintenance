@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Predictive Maintenance Dashboard</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8;
+    --ok: #22c55e; --warn: #f59e0b; --alert: #ef4444; --failed: #7f1d1d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, Segoe UI, Arial, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 24px; align-items: center; }
+  header h1 { margin: 0; font-size: 20px; }
+  .kpi { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); }
+  .kpi b { font-size: 20px; color: var(--text); }
+  .kpi b.red { color: var(--alert); } .kpi b.amber { color: var(--warn); }
+  main { padding: 20px 24px; }
+  #banner { display: none; background: var(--alert); color: white; padding: 10px 16px; border-radius: 8px; margin-bottom: 16px; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .card.ALERT { border-color: var(--alert); box-shadow: 0 0 0 1px var(--alert); }
+  .card.WARNING { border-color: var(--warn); }
+  .card.FAILED { border-color: var(--failed); background: #2a1414; }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  .name { font-size: 18px; font-weight: 700; }
+  .badge { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge.HEALTHY { background: #14532d; color: #bbf7d0; } .badge.WARNING { background: #78350f; color: #fde68a; }
+  .badge.ALERT { background: var(--alert); color: white; } .badge.FAILED { background: var(--failed); color: #fecaca; }
+  .badge.STARTING { background: var(--border); }
+  .prob { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+  .bar { position: relative; height: 12px; background: #0b1220; border-radius: 6px; overflow: hidden; }
+  .bar span { display: block; height: 100%; transition: width .4s; }
+  .bar i { position: absolute; top: 0; bottom: 0; width: 2px; background: white; opacity: .8; }
+  .sensors { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 12px 0; }
+  .sensor { background: #0b1220; border-radius: 8px; padding: 6px 4px; text-align: center; }
+  .sensor small { display: block; color: var(--muted); font-size: 10px; }
+  .sensor b { font-size: 13px; }
+  canvas { width: 100%; height: 60px; display: block; }
+  button { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+  button:hover { color: var(--text); border-color: var(--muted); }
+  h2 { margin: 28px 0 10px; font-size: 16px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Predictive Maintenance Dashboard</h1>
+  <div class="kpi">Machines<b id="k-total">-</b></div>
+  <div class="kpi">Alerts<b id="k-alerts" class="red">-</b></div>
+  <div class="kpi">Warnings<b id="k-warn" class="amber">-</b></div>
+  <div class="kpi">Failures<b id="k-failed">-</b></div>
+  <div class="kpi">Alert threshold<b id="k-threshold">-</b></div>
+  <div class="kpi">Model AUC / Recall<b id="k-model">-</b></div>
+  <div class="kpi">Simulated hour<b id="k-tick">-</b></div>
+</header>
+<main>
+  <div id="banner"></div>
+  <div class="grid" id="grid"></div>
+  <h2>Alert log</h2>
+  <table>
+    <thead><tr><th>Time (UTC)</th><th>Machine</th><th>Probability</th><th>Delivery</th></tr></thead>
+    <tbody id="alerts"><tr><td colspan="4" class="muted">No alerts yet.</td></tr></tbody>
+  </table>
+</main>
+
+<script>
+const UNITS = { temperature: "°C", vibration: "mm/s", pressure: "kPa", rpm: "rpm", current: "A" };
+const COLORS = { HEALTHY: "#22c55e", WARNING: "#f59e0b", ALERT: "#ef4444", FAILED: "#7f1d1d", STARTING: "#64748b" };
+const cards = {};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function buildCard(machine, sensors) {
+  const card = el("div", "card");
+  const top = el("div", "row");
+  const name = el("span", "name", machine.machine_id);
+  const badge = el("span", "badge");
+  top.append(name, badge);
+
+  const prob = el("div", "prob");
+  const bar = el("div", "bar");
+  const fill = el("span");
+  const marker = el("i");
+  bar.append(fill, marker);
+
+  const sensorBox = el("div", "sensors");
+  const sensorEls = {};
+  sensors.forEach(s => {
+    const box = el("div", "sensor");
+    const label = el("small", "", s);
+    const value = el("b", "", "-");
+    box.append(label, value);
+    sensorBox.append(box);
+    sensorEls[s] = value;
+  });
+
+  const canvas = el("canvas");
+  canvas.width = 560; canvas.height = 100;
+  const footer = el("div", "row");
+  const missing = el("small", "muted");
+  const button = el("button", "", "Inject fault");
+  button.onclick = () => fetch("/api/inject_fault/" + machine.machine_id, { method: "POST" });
+  footer.append(missing, button);
+
+  card.append(top, prob, bar, sensorBox, canvas, footer);
+  return { card, badge, prob, fill, marker, sensorEls, canvas, missing };
+}
+
+function drawHistory(canvas, history, threshold) {
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#475569"; ctx.setLineDash([6, 4]); ctx.beginPath();
+  const ty = h - threshold * h; ctx.moveTo(0, ty); ctx.lineTo(w, ty); ctx.stroke();
+  ctx.setLineDash([]);
+  if (history.length < 2) return;
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.beginPath();
+  history.forEach((p, i) => {
+    const x = (i / (history.length - 1)) * w, y = h - p * (h - 4) - 2;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function render(state) {
+  const grid = document.getElementById("grid");
+  state.machines.forEach(m => {
+    if (!cards[m.machine_id]) {
+      cards[m.machine_id] = buildCard(m, state.sensors);
+      grid.append(cards[m.machine_id].card);
+    }
+    const c = cards[m.machine_id];
+    c.card.className = "card " + m.status;
+    c.badge.className = "badge " + m.status;
+    c.badge.textContent = m.status;
+    c.prob.textContent = "Failure probability (next 24h): " + (m.probability * 100).toFixed(1) + "%";
+    c.fill.style.width = (m.probability * 100) + "%";
+    c.fill.style.background = COLORS[m.status];
+    c.marker.style.left = (state.threshold * 100) + "%";
+    state.sensors.forEach(s => {
+      const v = m.readings[s];
+      c.sensorEls[s].textContent = v === null || v === undefined ? "n/a" : v.toFixed(1) + " " + UNITS[s];
+    });
+    c.missing.textContent = "Hour " + m.hour + " | missing readings: " + m.missing_total;
+    drawHistory(c.canvas, m.history, state.threshold);
+  });
+
+  const s = state.summary;
+  document.getElementById("k-total").textContent = s.total;
+  document.getElementById("k-alerts").textContent = s.alerts;
+  document.getElementById("k-warn").textContent = s.warnings;
+  document.getElementById("k-failed").textContent = s.failed;
+  document.getElementById("k-threshold").textContent = (state.threshold * 100).toFixed(0) + "%";
+  document.getElementById("k-tick").textContent = state.tick;
+
+  const banner = document.getElementById("banner");
+  const hot = state.machines.filter(m => m.status === "ALERT").map(m => m.machine_id);
+  banner.style.display = hot.length ? "block" : "none";
+  banner.textContent = hot.length ? "ALERT: " + hot.join(", ") + " likely to fail within 24 hours - schedule maintenance." : "";
+}
+
+function renderAlerts(alerts) {
+  const body = document.getElementById("alerts");
+  body.replaceChildren();
+  if (!alerts.length) {
+    const row = el("tr"); const cell = el("td", "muted", "No alerts yet."); cell.colSpan = 4;
+    row.append(cell); body.append(row); return;
+  }
+  alerts.slice(0, 15).forEach(a => {
+    const row = el("tr");
+    const delivery = Object.entries(a.delivery).map(([k, v]) => k + ": " + v).join(" | ");
+    [a.timestamp.replace("T", " ").replace("+00:00", ""), a.machine_id,
+     (a.probability * 100).toFixed(1) + "%", delivery].forEach(t => row.append(el("td", "", t)));
+    body.append(row);
+  });
+}
+
+async function poll() {
+  try {
+    render(await (await fetch("/api/state")).json());
+    renderAlerts(await (await fetch("/api/alerts")).json());
+  } catch (e) { console.error(e); }
+}
+
+fetch("/api/model").then(r => r.json()).then(m => {
+  document.getElementById("k-model").textContent =
+    m.at_threshold.roc_auc.toFixed(2) + " / " + (m.at_threshold.recall * 100).toFixed(0) + "%";
+});
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>
